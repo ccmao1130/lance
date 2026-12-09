@@ -123,6 +123,15 @@ def slug(s):
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-") or "anon"
 
 
+def free_id(base, taken):
+    """`base`, or `base-2`, `base-3`, … if taken; the result is then taken too."""
+    cid, n = base, 2
+    while cid in taken:
+        cid, n = f"{base}-{n}", n + 1
+    taken.add(cid)
+    return cid
+
+
 def name_keys(name):
     """Ways a name can be written in commits: "Yang Jie", "YangJie", "Jie Yang"."""
     parts = re.findall(r"[a-z0-9]+", name.lower())
@@ -362,6 +371,24 @@ class People:
         self.name_index.setdefault(key, p)
         return p
 
+    def merge_handles(self):
+        """Folds a person with no login into the person whose login is their
+        commit name. Someone who commits as "yuqi1129" from an email GitHub
+        can't tie to an account is still yuqi1129; left apart, both cards
+        would get the ID "yuqi1129"."""
+        for p in [p for p in self.people if not p["login"]]:
+            target = next((self.login_index[n.lower()] for n in p["names"] if n.lower() in self.login_index), None)
+            if target is None:
+                continue
+            target["names"].update(p["names"])
+            target["emails"] |= p["emails"]
+            # a commit can list both emails, so keep each commit once
+            commits = {c["sha"]: c for c in target["commits"] + p["commits"]}
+            target["commits"] = sorted(commits.values(), key=lambda c: c["date"])
+            for email in p["emails"]:
+                self.by_email[email] = target
+            self.people.remove(p)
+
 
 def api_logins(history, cache_file):
     """email -> GitHub login via REST, for emails without a noreply address. Needs GITHUB_TOKEN."""
@@ -490,6 +517,11 @@ def build(repo, out, fetch=True, subs=True):
                 seen.add(id(p))
                 p["commits"].append(c)
 
+    people.merge_handles()
+
+    # Card IDs are the ?c= link, so they must be unique. Logins and roster
+    # handles keep theirs; a person known only by name takes a free slug.
+    taken = {p["login"] for p in people.people if p["login"]} | set(tiers)
     cards = []
     for p in people.people:
         if not p["commits"]:
@@ -503,6 +535,8 @@ def build(repo, out, fetch=True, subs=True):
         cid = login or slug(name)
         if cid in EXCLUDE:
             continue
+        if not login:
+            cid = free_id(cid, taken)
         cs = p["commits"]
         areas = collections.Counter(c["area"] for c in cs)
         places = collections.Counter(c["place"] for c in cs if c["place"])
